@@ -73,6 +73,8 @@ class Senseiver(pl.LightningModule):
         """Map raw network output to the predicted field."""
         if loss_type == "relu_mean":
             return F.relu(pred_values)
+        if loss_type == "linear_sum":
+            return pred_values
         return torch.sigmoid(pred_values)
 
     def _field_loss(self, pred_values, target_values, metadata):
@@ -259,7 +261,9 @@ class Senseiver(pl.LightningModule):
                 sample_label = metadata.get("sample_label", f"batch_{batch_idx}")
                 sample_msg = (
                     f"Test sample {batch_idx}: material={material}, "
-                    f"bc={bc}, sample={sample_label}, mae={sample_mae:.6g}"
+                    f"bc={bc}, sample={sample_label}, "
+                    + (f"pct={metadata['pct']}, " if metadata.get("pct") is not None else "")
+                    + f"mae={sample_mae:.6g}"
                 )
                 if use_tqdm:
                     tqdm.write(sample_msg)

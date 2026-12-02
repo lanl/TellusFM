@@ -14,6 +14,8 @@ class SenseiverLoaderTraining(Dataset):
     from tellusfm.data_readers.rule_based import _load_rule_based
     from tellusfm.data_readers.phase_field import _load_phase_field 
     from tellusfm.data_readers.hoss import _load_hoss
+    from tellusfm.data_readers.phase_field import (
+        _within_failure_time_limit, _next_within_failure_time_limit)
 
     SUPPORTED_SIM_TYPES = {"RB", "PHASE", "HOSS"}
 
@@ -55,6 +57,16 @@ class SenseiverLoaderTraining(Dataset):
         val_aug = data_config.get("hoss_val_data_aug")
         self.hoss_val_data_aug = None if val_aug is None else int(val_aug)
         self.phase_flip_augmentation = str(data_config.get("phase_flip_augmentation") or "none").lower()
+        # phase-field target: "final" (final fracture pattern) or "time_fraction" (pattern at pct % of the break time)
+        self.phase_target = str(data_config.get("phase_target") or "final").lower()
+        self.phase_pct_train = self._pct_values(data_config.get("phase_pct_train"), (30, 100, 5))
+        self.phase_pct_val = self._pct_values(data_config.get("phase_pct_val"), (60, 100, 5))
+        ttf_file = data_config.get("ttf_stats_file")
+        self.ttf_stats = None
+        if ttf_file:
+            import json
+            with open(ttf_file) as handle:
+                self.ttf_stats = json.load(handle)
 
         self.path_emb_by_sim = {
             "RB": embeddings_config.get("emb_rule_based"),
@@ -175,18 +187,30 @@ class SenseiverLoaderTraining(Dataset):
                 "a non-empty source directory, or skip it in test sweeps."
             )
 
+    @staticmethod
+    def _pct_values(spec, default):
+        spec = spec or {"start": default[0], "stop": default[1], "step": default[2]}
+        return list(range(int(spec["start"]), int(spec["stop"]) + 1, int(spec["step"])))
+
+    def _expand_pct(self, sim_type, sample_spec):
+        """In time-fraction mode every phase-field validation/test sample is evaluated at each pct of phase_pct_val."""
+        if sim_type != "PHASE" or self.phase_target != "time_fraction":
+            return [sample_spec]
+        return [dict(sample_spec, pct=pct) for pct in self.phase_pct_val]
+
     def _build_validation_samples(self):
         total_samples = self.num_sims * self.val_samples_per_sim
         sim_sequence = self._deterministic_sim_sequence(total_samples)
         sample_positions = {sim_type: 0 for sim_type in self.sim_types}
         validation_samples = []
 
-        for validation_index, sim_type in enumerate(sim_sequence):
+        for sim_type in sim_sequence:
             sample_position = sample_positions[sim_type]
             sample_positions[sim_type] += 1
             sample_spec = self._build_validation_sample_spec(sim_type, sample_position)
-            sample_spec["validation_index"] = validation_index
-            validation_samples.append(sample_spec)
+            for spec in self._expand_pct(sim_type, sample_spec):
+                spec["validation_index"] = len(validation_samples)
+                validation_samples.append(spec)
 
         return validation_samples
 
@@ -203,12 +227,13 @@ class SenseiverLoaderTraining(Dataset):
 
             for orientation in self._test_orientations_for_sample(sim_type, sample_spec):
                 test_spec = sample_spec.copy()
-                test_spec["validation_index"] = test_index
                 test_spec["validation_sample_index"] = sample_position
                 if orientation is not None:
                     test_spec["test_bc"] = orientation
-                test_samples.append(test_spec)
-                test_index += 1
+                for spec in self._expand_pct(sim_type, test_spec):
+                    spec["validation_index"] = test_index
+                    test_samples.append(spec)
+                    test_index += 1
 
         return test_samples
 
@@ -340,7 +365,7 @@ class SenseiverLoaderTraining(Dataset):
     def _get_embedding_filename(self, metadata):
         return (
             f'{metadata["mat"]}_{metadata["method_label"]}_'
-            f'{metadata["orientation"]}_{metadata["embedding_index"]}.torch'
+            f'{metadata["orientation"]}_{metadata["embedding_index"]}{metadata.get("embedding_suffix", "")}.torch'
         )
 
     def _sample_embedding_index(self, sample_idx=None):

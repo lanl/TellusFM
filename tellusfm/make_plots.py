@@ -147,6 +147,8 @@ def _save_validation_patterns(self, inputs, mesh, targets, predictions, batch_id
         f"Material: {metadata.get('mat', 'unknown')}",
         f"BC: {metadata.get('orientation', 'unknown')}"
     ]
+    if metadata.get("pct") is not None:
+        lines.append(f"time: {metadata['pct']}% of the break time")
     meta = " | ".join(lines)
     fig.subplots_adjust(bottom=0.25, top=0.97)
     ax_meta.text(0.5, 1.1, meta, ha="center", va="center", fontsize=10)
@@ -343,6 +345,8 @@ def _save_test_patterns(self, inputs, mesh, targets, predictions, batch_idx, met
     for k in ("method_label", "orientation", "material"):#, "bc"):
         if k in metadata:
             meta_lines.append(f"{k}: {metadata[k]}")
+    if metadata.get("pct") is not None:
+        meta_lines.append(f"time: {metadata['pct']}% of the break time")
     meta_lines.append(f"MSE: {mse:.6g}")
     meta_lines.append(f"MAE: {mae:.6g}")
 

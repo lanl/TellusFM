@@ -207,6 +207,52 @@ For phase-field data the vertical/horizontal orientation of each simulation is c
 | `model_params.trainable` | List of parameter-name substrings that stay trainable; `null` trains everything. `preproc_field` matches no parameter (as in the original branch), add `decoder_1.preproc` to train the decoder input projection too. |
 | `datasets.phase_flip_augmentation` | Mirroring of training images. `none`; `full`: mirror columns, rows, both or neither with probability 1/4 each; `legacy`: the original branch behaviour, which mirrors the columns with probability 1/2. In the branch the "horizontal flip" was applied to the size-1 channel axis and had no effect, so `legacy` is not the same as `full`. |
 
+### Predicting the fracture pattern at a fraction of the time to failure (phase-field)
+
+Fine-tunes the pretrained model to predict the fracture pattern at a chosen fraction of the time to failure
+(the DI_fractures `time_pred` task). The target is the stored snapshot `fracture at time = <t>` closest to
+`pct % x break time`. The fraction reaches the model only through the text embedding, so there is one embedding file
+per fraction: `<material>_phase-field method_<orientation>_<variant>_<pct>.torch` with `variant` 0 to 19 and `pct`
+0, 5, ..., 100. The phase-field simulations shipped with the repository already contain the snapshots and break times.
+
+#### 1. Prepare
+
+- Link tables of the simulations (see the sections above). Every simulation must contain the
+  `fracture at time = <t>` snapshots and `break time`.
+- The embeddings with the fraction suffix, in one folder (`embeddings.emb_phase`).
+- Optional, recommended: `datasets.ttf_stats_file`, a JSON with per-material and per-loading (`z`, `xz`) statistics of the
+  break time. Simulations whose break time is above `q3` are skipped, as in the original branch. A file for the five
+  materials is provided as `data/phase_field/time_to_failure_stats.json`. Materials that are not in the file are not
+  filtered.
+
+#### 2. Train and test
+
+```bash
+python example/validate_config.py example/train_time_pred.yaml
+python example/main.py --config example/train_time_pred.yaml --log_filename train_time_pred
+
+python example/main.py --config example/test_time_pred.yaml --log_filename test_time_pred
+```
+
+`example/train_time_pred.yaml` reproduces the branch settings: loss `linear_sum` (plain MSE on the raw output, summed
+over points, no sigmoid), learning rate 1e-4, accumulation 64, warmup 1000, only the field head and the decoder
+cross-attention blocks trained, fresh optimizer, and a fraction drawn at random from 30, 35, ..., 100 for every training
+sample. The branch has no epoch limit (the run was stopped by the job time limit); set `max_epochs` or `max_steps` to
+bound it. During validation and test every simulation is predicted at each fraction of `phase_pct_val` (default 60,
+65, ..., 100), and the plots and metrics are reported per fraction.
+
+#### 3. Options
+
+| Option | Meaning |
+|---|---|
+| `datasets.phase_target` | `final` (default, the final fracture pattern) or `time_fraction`. |
+| `datasets.phase_pct_train` | `{start, stop, step}` of the fractions drawn at random for training. |
+| `datasets.phase_pct_val` | `{start, stop, step}` of the fractions evaluated for every validation / test simulation. |
+| `datasets.ttf_stats_file` | JSON with `q3` per material and loading; simulations above `q3` are skipped (the next simulation in the list is used). |
+| `model_params.loss_type: linear_sum` | MSE on the raw output, summed over points. |
+
+If the fraction is exactly halfway between two stored snapshots, the first one in HDF5 order is used, as in the branch.
+
 ### Notice of Copyright Assertion (O4924):
 
 *This program is Open-Source under the BSD-3 License.

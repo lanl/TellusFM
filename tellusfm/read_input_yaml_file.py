@@ -10,7 +10,7 @@ REQUIRED_SECTIONS = ["model_params", "datasets", "embeddings", "encoder", "decod
 
 SECTION_PATH_KEYS = {
     "model_params": ("path_working_directory",),
-    "datasets": ("path_phase", "path_val_phase", "path_hoss", "path_val_hoss", "path_test"),
+    "datasets": ("path_phase", "path_val_phase", "path_hoss", "path_val_hoss", "path_test", "ttf_stats_file"),
     "embeddings": ("emb_rule_based", "emb_phase", "emb_hoss"),
     "checkpoints": ("load_model_num",),
 }
@@ -26,7 +26,8 @@ SUPPORTED_SIM_TYPES = set(SIM_PATH_REQUIREMENTS)
 # Loss / output activation for the field prediction:
 #   sigmoid_sum : MSE(sigmoid(pred), target), summed over points (original TellusFM loss)
 #   relu_mean   : MSE(relu(pred), target), averaged over points (DI_fractures hoss branch)
-LOSS_TYPES = ("sigmoid_sum", "relu_mean")
+#   linear_sum  : MSE(pred, target), summed over points, no output activation (DI_fractures time_pred branch)
+LOSS_TYPES = ("sigmoid_sum", "relu_mean", "linear_sum")
 
 
 def normalize_config_path(value, base_dir=None):
@@ -138,6 +139,14 @@ def get_default_config():
             # Mirror augmentation of phase-field training samples: "none", "full" (mirror columns/rows/both/none,
             # 1/4 each) or "legacy" (DI_fractures new_material behaviour: columns mirrored with probability 1/2)
             "phase_flip_augmentation": "none",
+            # Phase-field target: "final" (final fracture pattern) or "time_fraction" (the pattern at pct % of the
+            # break time, the DI_fractures time_pred task; needs embeddings named <...>_<variant>_<pct>.torch)
+            "phase_target": "final",
+            "phase_pct_train": {"start": 30, "stop": 100, "step": 5},   # pct drawn at random for training
+            "phase_pct_val": {"start": 60, "stop": 100, "step": 5},     # every validation/test sample is run at each pct
+            # JSON with per-material / per-loading time-to-failure statistics; with phase_target=time_fraction,
+            # simulations with a break time above q3 are skipped
+            "ttf_stats_file": None,
             # HOSS materials sampled for the embedding label (must match the data in path_hoss)
             "hoss_materials": ["pbx", "shale", "tungsten"],
             # Max random mesh displacement for HOSS training samples (0 = off); the
@@ -357,6 +366,20 @@ def validate_config(config, check_paths=True):
         errors.append("model_params.test_output_dir must be a string")
     if str(data_config.get("phase_flip_augmentation") or "none").lower() not in ("none", "full", "legacy"):
         errors.append("datasets.phase_flip_augmentation must be one of none, full, legacy")
+    if str(data_config.get("phase_target") or "final").lower() not in ("final", "time_fraction"):
+        errors.append("datasets.phase_target must be 'final' or 'time_fraction'")
+    for key in ("phase_pct_train", "phase_pct_val"):
+        spec = data_config.get(key)
+        if spec is not None and not (isinstance(spec, dict) and {"start", "stop", "step"} <= set(spec)
+                                     and all(isinstance(spec[k], int) and not isinstance(spec[k], bool) for k in ("start", "stop", "step"))
+                                     and spec["step"] >= 1 and 0 <= spec["start"] <= spec["stop"] <= 100):
+            errors.append(f"datasets.{key} must be {{start, stop, step}} integers with 0 <= start <= stop <= 100 and step >= 1")
+    ttf_file = data_config.get("ttf_stats_file")
+    if ttf_file is not None:
+        if not isinstance(ttf_file, str):
+            errors.append("datasets.ttf_stats_file must be a path or null")
+        elif check_paths and not os.path.isfile(ttf_file):
+            errors.append(f"datasets.ttf_stats_file must point to an existing file: {ttf_file}")
     max_epochs = model_config.get("max_epochs")
     if max_epochs is not None and not (isinstance(max_epochs, int) and not isinstance(max_epochs, bool) and max_epochs >= 1):
         errors.append("model_params.max_epochs must be null or a positive integer")
